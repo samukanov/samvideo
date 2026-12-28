@@ -1,0 +1,97 @@
+name: Render video
+on: workflow_dispatch
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install espeak-ng and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Generate festive music and Russian voiceover
+        run: |
+          mkdir -p public out scripts
+          cat << 'EOF' > scripts/make-audio.js
+          const fs = require('fs');
+          const sr = 44100;
+          const dur = 32;
+          const n = sr * dur;
+          const buf = Buffer.alloc(44 + n * 2);
+
+          buf.write('RIFF', 0);
+          buf.writeUInt32LE(36 + n * 2, 4);
+          buf.write('WAVEfmt ', 8);
+          buf.writeUInt32LE(16, 16);
+          buf.writeUInt16LE(1, 20);
+          buf.writeUInt16LE(1, 22);
+          buf.writeUInt32LE(sr, 24);
+          buf.writeUInt32LE(sr * 2, 28);
+          buf.writeUInt16LE(2, 32);
+          buf.writeUInt16LE(16, 34);
+          buf.write('data', 36);
+          buf.writeUInt32LE(n * 2, 40);
+
+          // Мелодия в духе Jingle Bells (частоты нот C4..)
+          const notes = [
+            523.25, 523.25, 523.25, 0,
+            523.25, 523.25, 523.25, 0,
+            523.25, 659.25, 392.00, 440.00, 493.88,
+            523.25, 523.25, 523.25, 523.25,
+            523.25, 523.25, 523.25, 0,
+            523.25, 523.25, 523.25, 0,
+            523.25, 659.25, 392.00, 440.00, 493.88,
+            523.25, 523.25, 523.25, 523.25
+          ];
+          const step = 0.25; // длительность ноты
+          for (let i = 0; i < n; i++) {
+            const t = i / sr;
+            let val = 0;
+            const noteIdx = Math.floor(t / step) % notes.length;
+            const inNote = t % step;
+            const freq = notes[noteIdx];
+            if (freq > 0 && inNote < 0.22) {
+              val += 0.16 * Math.sin(2 * Math.PI * freq * t) * Math.exp(-3 * inNote);
+              val += 0.06 * Math.sin(2 * Math.PI * freq * 2 * t) * Math.exp(-5 * inNote);
+            }
+            // Волшебный фон-пэд
+            val += 0.03 * Math.sin(2 * Math.PI * 261.63 * t) + 0.03 * Math.sin(2 * Math.PI * 329.63 * t);
+            // Колокольчики/бубенцы
+            const bellPhase = (t % 0.25);
+            if (bellPhase < 0.04) {
+              const noise = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+              val += 0.09 * noise * Math.exp(-60 * bellPhase);
+            }
+            const s = Math.max(-1, Math.min(1, val));
+            buf.writeInt16LE(Math.floor(s * 32767), 44 + i * 2);
+          }
+          fs.writeFileSync('public/music.wav', buf);
+          console.log('music.wav created');
+          EOF
+          node scripts/make-audio.js
+
+          espeak-ng -v ru -s 135 -p 42 -w public/v1.wav "Дорогая Дариночка! Мы уже совсем скоро будем у тебя с подарками!"
+          espeak-ng -v ru -s 135 -p 42 -w public/v2.wav "Веди себя хорошо в следующем году, слушайся маму и папу!"
+          espeak-ng -v ru -s 135 -p 42 -w public/v3.wav "Расти умницей и красавицей, чаще улыбайся и верь в чудеса! С Новым годом, наша звёздочка!"
+
+          ffmpeg -y -i public/music.wav -i public/v1.wav -i public/v2.wav -i public/v3.wav \
+            -filter_complex "[1:a]aresample=44100,adelay=14500|14500,volume=3.0[v1];[2:a]aresample=44100,adelay=20500|20500,volume=3.0[v2];[3:a]aresample=44100,adelay=25500|25500,volume=3.0[v3];[0:a]volume=0.55[m];[m][v1][v2][v3]amix=inputs=4:duration=first:dropout_transition=0[a]" \
+            -map "[a]" -t 32 public/audio.wav
+
+      - name: Render MP4
+        run: npx remotion render src/index.jsx DedMorozVideo out/video.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-mp4
+          path: out/video.mp4
